@@ -34,6 +34,7 @@ class RSITrajectoryStep(BaseModel):
     dsr_probability: float | None = None
     null_passed: bool | None = None
     signals: int | None = None
+    same_trades_as: str | None = None
 
 
 class DPOPreferencePair(BaseModel):
@@ -89,6 +90,7 @@ def build_rsi_trajectory(result: RSIRunResult) -> RSITrajectoryExport:
             dsr_probability=d.dsr_probability,
             null_passed=d.null_passed,
             signals=d.signals,
+            same_trades_as=d.same_trades_as,
         )
         for d in result.deliberations
     ]
@@ -121,6 +123,12 @@ def build_rsi_trajectory(result: RSIRunResult) -> RSITrajectoryExport:
         candidates_to_pair = same_round_rejected or rejected_pool
         for r in candidates_to_pair:
             if r is w:
+                continue
+            # Execution-equivalent actions do not establish a trading preference.
+            # Match through the first observation even when it was in an earlier round.
+            w_origin = w.same_trades_as or w.candidate_strategy_id
+            r_origin = r.same_trades_as or r.candidate_strategy_id
+            if w_origin and w_origin == r_origin:
                 continue
             r_fit = float(r.fitness_after if r.fitness_after is not None else r.fitness_before)
             is_vetoed = r.l0_outcome == "prosecutor_vetoed" or bool(r.veto_reasons)

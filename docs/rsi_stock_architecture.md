@@ -60,6 +60,44 @@ In code or ML training (`karpathy/autoresearch`), a single scalar validation met
   - `mechanism.py`: L3 `MechanismEvaluator` comparing research harness configurations strictly on out-of-sample forward calibration & false-promotion rate.
   - `engine.py`: `StockRSIEngine` producing Karpathy-style `results.tsv` + Markdown proof reports.
 
+## 4. Measuring candidate diversity
+
+Two different entry rules can produce identical closed trades. A rule may admit
+extra bars while a position is already open. The council uses two checks to
+spend a small search budget on different hypotheses.
+
+1. For a sparse parent, the entry diagnostic finds the nearest permitted threshold
+   that admits additional bars under the full trigger and guard logic. The estimate
+   counts bars. Actual fills still require a backtest. When enough bars qualify
+   but few trades close, the council also tests a shorter holding period.
+2. If a single edit reproduced its parent's nonempty trades, the council gives
+   other edits priority for that parent. The deferred edits can still fill an
+   unused slot. Explicit model and L2 proposals retain their priority.
+
+Set `diversify_candidates: false` in the YAML header of
+[`program.md`](../examples/rsi_stock_program.md) to restore the previous proposal
+order. Both settings record the seed and every evaluated candidate. Every repeat
+consumes a trial. The search records the first match as `same_trades_as` and
+excludes equivalent pairs from DPO preferences. Empty results and missing
+evidence have separate counts. The family ledger can also include previous runs.
+
+The Web Studio uses the same search bars and champion fills for its charts.
+With a locked holdout, the chart excludes the held-out bars and the UI shows
+holdout metrics separately. Search feedback never uses the held-out results.
+
+Run both paired checks from a source checkout with AlphaEvo installed.
+Each arm gets an isolated temporary ledger and the same seed as its control.
+
+```bash
+python scripts/experiments/compare_rsi_search.py --window early
+python scripts/experiments/compare_rsi_search.py --window locked
+```
+
+The first uses the first 70% of the bundled sessions with L1, L2 and crossover.
+The second drops the first 38 sessions, locks the final 20% of the remaining
+sessions and uses L1 alone. The windows overlap. Compare the two settings within
+each window. More distinct executions measure search coverage only.
+
 ---
 
 *Research & educational software only. Simulated backtests and shadow ledgers do not constitute investment advice.*

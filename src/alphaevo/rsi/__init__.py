@@ -33,12 +33,15 @@ from alphaevo.rsi.crossover import (
 from alphaevo.rsi.diagnostics import (
     ConditionPassRate,
     StrategyBottleneckReport,
+    ThresholdRelaxation,
     analyze_entry_bottlenecks,
 )
+from alphaevo.rsi.diversity import ProposalFeedback, TradeSequenceSummary
 from alphaevo.rsi.engine import (
     DeliberationRecord,
     RSIRoundRow,
     RSIRunResult,
+    RSISearchReplay,
     StockRSIEngine,
 )
 from alphaevo.rsi.mechanism import (
@@ -93,16 +96,20 @@ __all__ = [
     "NicheCoord",
     "OfflineFactorTemplate",
     "PairedMechanismRun",
+    "ProposalFeedback",
     "ProsecutorAudit",
     "RSICharter",
     "RSIRoundRow",
     "RSIRunResult",
+    "RSISearchReplay",
     "RSITrajectoryExport",
     "RSITrajectoryStep",
     "ScarRegistry",
     "SemanticCrossoverBreeder",
     "StockRSIEngine",
     "StrategyBottleneckReport",
+    "ThresholdRelaxation",
+    "TradeSequenceSummary",
     "analyze_entry_bottlenecks",
     "build_rsi_trajectory",
     "classify_niche",

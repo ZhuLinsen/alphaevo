@@ -308,19 +308,16 @@ class AlphaEvoWebService:
         )
         from alphaevo.arena.runner import ArenaRunner
         from alphaevo.models.enums import RSILevel
-        from alphaevo.rsi.diagnostics import analyze_entry_bottlenecks
         from alphaevo.rsi.engine import StockRSIEngine
         from alphaevo.rsi.program import RSICharter
         from alphaevo.rsi.trajectory import build_rsi_trajectory
         from alphaevo.strategy.dsl.serializer import StrategySerializer
-        from alphaevo.truth.kernel import EvaluationKernel
 
         council = self._build_council(proposer_model, prosecutor_model, api_key)
         strategy = self._resolve_input_strategy(
             strategy_id=strategy_id, strategy_yaml=strategy_yaml
         )
         market_data, _src, _repro, _mut = self._load_market_data(live=live)
-        bottleneck = analyze_entry_bottlenecks(strategy, market_data)
 
         allowed_levels = (
             [RSILevel.L1_STRATEGY, RSILevel.L2_FACTOR] if enable_l2 else [RSILevel.L1_STRATEGY]
@@ -359,18 +356,15 @@ class AlphaEvoWebService:
             charter=charter,
             persist_champion=False,
             on_event=on_event,
+            capture_search_replay=True,
         )
         champ = res.champion_strategy
-        outcome = EvaluationKernel(
-            backtest_config=self.config.backtest,
-            db_path=self.config.db_path,
-            min_data_days=min(15, self.config.backtest.min_data_days),
-        ).evaluate(champ, market_data, mode="fast", record_trial=False, run_null_control=False)
-
-        eq_points = ArenaRunner.compute_equity_curve(outcome.backtest_result.signals, market_data)
-        replays = ArenaRunner.build_trade_replays(
-            outcome.backtest_result.signals, market_data, max_trades=12
-        )
+        replay = res.search_replay
+        if replay is None:
+            raise RuntimeError("Missing search-window replay for the RSI run")
+        bottleneck = replay.seed_bottleneck
+        eq_points = ArenaRunner.compute_equity_curve(replay.signals, replay.market_data)
+        replays = ArenaRunner.build_trade_replays(replay.signals, replay.market_data, max_trades=12)
         replay_items = [
             {**rep.model_dump(mode="json"), "kline_svg": render_trade_kline_svg(rep)}
             for rep in replays
@@ -412,6 +406,7 @@ class AlphaEvoWebService:
             for cell in res.archive_summary.cells
         ]
         traj_export = build_rsi_trajectory(res)
+        holdout = res.holdout_evaluation.overall if res.holdout_evaluation else None
         return {
             "seed_strategy_id": strategy.meta.id,
             "champion_id": res.champion_id,
@@ -420,6 +415,16 @@ class AlphaEvoWebService:
             "promotions": res.promotions,
             "kept_rounds": res.kept_rounds,
             "total_trials_recorded": res.total_trials_recorded,
+            "replay_window": "search",
+            "holdout_metrics": (
+                holdout.model_dump(mode="json")
+                if holdout and holdout.signal_count
+                else {"signal_count": 0}
+                if holdout
+                else None
+            ),
+            "trade_sequences": res.trade_sequences.model_dump() if res.trade_sequences else None,
+            "diversified_search": res.diversified_search,
             "kernel_intact": res.kernel_intact,
             "rows": rows_json,
             "deliberations": [d.model_dump(mode="json") for d in res.deliberations],

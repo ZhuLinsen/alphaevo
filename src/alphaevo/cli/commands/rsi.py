@@ -319,12 +319,21 @@ def rsi_run(
         f"[bold]Total Lineage Trials:[/bold] {result.total_trials_recorded} | "
         f"[bold]QD Niches:[/bold] {result.archive_summary.total_cells_occupied}"
     )
+    if result.trade_sequences is not None:
+        sequences = result.trade_sequences
+        console.print(
+            f"Closed trade sequences in this search (including seed) · "
+            f"distinct {sequences.distinct_nonempty} · repeated {sequences.repeated_nonempty} · "
+            f"empty {sequences.empty} · unavailable {sequences.unavailable}"
+        )
     if result.holdout_evaluation is not None:
         ho = result.holdout_evaluation.overall
-        console.print(
-            f"[bold]Locked Holdout:[/bold] signals={ho.signal_count} | "
+        metrics = (
             f"win={ho.win_rate:.1%} | avg={ho.avg_return:.2%} | max_dd={ho.max_drawdown:.1%}"
+            if ho.signal_count
+            else "insufficient sample"
         )
+        console.print(f"[bold]Locked Holdout:[/bold] signals={ho.signal_count} | {metrics}")
     if result.persisted_factors:
         console.print(f"[dim]Persisted L2 factors: {', '.join(result.persisted_factors)}[/dim]")
     if result.enrolled_in_shadow:
