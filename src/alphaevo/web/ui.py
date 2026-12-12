@@ -48,10 +48,10 @@ body {
 .wrap { max-width: 1260px; margin: 0 auto; padding: 20px; }
 .panel { display: none; }
 .panel.active { display: block; }
-.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; }
 .card {
   background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
-  padding: 18px; margin-bottom: 16px;
+  padding: 18px; margin-bottom: 16px; min-width: 0; overflow-wrap: anywhere;
 }
 .card h2 { margin: 0 0 12px; font-size: 16px; }
 label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 6px; }
@@ -163,7 +163,12 @@ footer { text-align: center; color: var(--muted); font-size: 12px; padding: 16px
       <div class="card">
         <h2>2. Select or Edit Strategy DSL (YAML)</h2>
         <div class="row" style="margin-top:0;margin-bottom:10px">
-          <select id="strategy-select" onchange="loadSelectedYaml()" style="flex:1"></select>
+          <select id="strategy-select" onchange="loadSelectedYaml()" style="flex:1 1 200px;min-width:0"></select>
+          <select id="rsi-holdout" aria-label="Locked holdout for RSI" style="width:auto">
+            <option value="0">No holdout</option>
+            <option value="0.2">Hold out 20%</option>
+            <option value="0.3">Hold out 30%</option>
+          </select>
           <input id="rsi-rounds" type="number" min="1" max="5" value="2" style="width:90px" title="RSI Rounds" />
         </div>
         <textarea id="yaml-editor" spellcheck="false"></textarea>
@@ -403,8 +408,9 @@ function renderDebates(deliberations) {
   box.innerHTML = items.map((d) => {
     const cls = d.l0_outcome === "keep" ? "pass" : (d.l0_outcome === "stepping_stone" ? "watch" : "fail");
     const objs = (d.prosecutor_objections || []).length ? d.prosecutor_objections.map(esc).join("; ") : "Approved by Prosecutor";
+    const repeat = d.same_trades_as ? ` · Same closed trades as ${esc(d.same_trades_as)}` : "";
     const vetoes = (d.veto_reasons || []).length ? ` · Failed: ${d.veto_reasons.map(esc).join(", ")}` : "";
-    return `<div class="node"><div class="node-top"><span>Round ${d.round_num} · ${esc(d.candidate_strategy_id || d.parent_strategy_id)}</span><span class="badge ${cls}">${esc(d.l0_outcome).toUpperCase()}</span></div><div class="debate-vs"><div class="debate-side"><strong>Proposer (${esc(d.proposer_family)})</strong><br>${esc(d.rationale)}<br><span style="color:var(--cyan)">${(d.proposed_changes || []).map(esc).join(" | ")}</span></div><div class="debate-side"><strong>Prosecutor (${esc(d.prosecutor_family)})</strong><br>${objs}<br><span style="color:var(--muted)">Signals ${d.signals ?? "-"} · DSR ${d.dsr_probability != null ? (d.dsr_probability*100).toFixed(0)+"%" : "-"}${vetoes}</span></div></div></div>`;
+    return `<div class="node"><div class="node-top"><span>Round ${d.round_num} · ${esc(d.candidate_strategy_id || d.parent_strategy_id)}</span><span class="badge ${cls}">${esc(d.l0_outcome).toUpperCase()}</span></div><div class="debate-vs"><div class="debate-side"><strong>Proposer (${esc(d.proposer_family)})</strong><br>${esc(d.rationale)}<br><span style="color:var(--cyan)">${(d.proposed_changes || []).map(esc).join(" | ")}</span></div><div class="debate-side"><strong>Prosecutor (${esc(d.prosecutor_family)})</strong><br>${objs}<br><span style="color:var(--muted)">Signals ${d.signals ?? "-"} · DSR ${d.dsr_probability != null ? (d.dsr_probability*100).toFixed(0)+"%" : "-"}${vetoes}${repeat}</span></div></div></div>`;
   }).join("");
 }
 function renderBottleneckReport(rep) {
@@ -414,9 +420,10 @@ function renderBottleneckReport(rep) {
     return;
   }
   const bars = rep.conditions.map((c) => {
-    const pct = Math.max(2, Math.min(100, (c.pass_rate || 0) * 100));
+    const pct = Math.max(0, Math.min(100, (c.pass_rate || 0) * 100));
+    const step = c.relaxation ? ` · ${esc(c.relaxation.to_value)} admits ${esc(c.relaxation.additional_bars)} more bars` : "";
     const col = c.pass_rate < 0.10 ? "var(--red)" : (c.pass_rate < 0.25 ? "var(--amber)" : "var(--green)");
-    return `<div style="margin-bottom:6px"><div style="display:flex;justify-content:space-between;font-size:11.5px"><span><code>[${esc(c.group)}] ${esc(c.indicator)} ${esc(c.op)} ${esc(c.value)}</code></span><span style="color:${col};font-weight:600">${(c.pass_rate*100).toFixed(1)}% (${c.passed_bars}/${c.total_bars})</span></div><div class="bar-track"><div style="background:${col};height:100%;width:${pct.toFixed(1)}%"></div></div></div>`;
+    return `<div style="margin-bottom:6px"><div style="display:flex;flex-wrap:wrap;justify-content:space-between;font-size:11.5px"><span><code>[${esc(c.group)}] ${esc(c.indicator)} ${esc(c.op)} ${esc(c.value)}</code></span><span style="color:${col};font-weight:600">${(c.pass_rate*100).toFixed(1)}% (${c.passed_bars}/${c.total_bars}) · sole blocker on ${esc(c.sole_blocker_bars ?? "—")} bars${step}</span></div><div class="bar-track"><div style="background:${col};height:100%;width:${pct.toFixed(1)}%"></div></div></div>`;
   }).join("");
   box.innerHTML = `<div class="node"><div class="node-top"><span>Structural Entry X-Ray (logic=${esc(rep.entry_logic)})</span><span class="badge">${(rep.combined_pass_rate*100).toFixed(2)}% combined</span></div><div class="node-meta" style="margin-bottom:8px">${esc(rep.diagnosis_summary)}</div>${bars}</div>`;
 }
@@ -531,12 +538,25 @@ async function runBacktest() {
   }
 }
 function applyRsiResult(res) {
+  const seq = res.trade_sequences;
+  const ho = res.holdout_metrics;
   renderKpis([
     ["Champion", res.champion_id],
     ["Champ Score", `${(res.champion_score * 100).toFixed(1)}%`],
     ["Promotions", res.promotions],
     ["Crossovers", `${res.crossovers_kept || 0}/${res.crossovers_tried || 0}`],
     ["Trials Recorded", res.total_trials_recorded],
+    ...(seq ? [
+      ["Distinct trade sequences", seq.distinct_nonempty],
+      ["Repeated sequences", seq.repeated_nonempty],
+      ["Empty sequences", seq.empty],
+      ...(seq.unavailable ? [["Missing evidence", seq.unavailable]] : []),
+    ] : []),
+    ...(ho ? [
+      ["Charts and diagnostics", "Search only"],
+      ["Holdout trades", ho.signal_count],
+      ["Holdout win rate", ho.signal_count ? (ho.win_rate * 100).toFixed(1) + "%" : "—"],
+    ] : []),
     ["Kernel Intact", res.kernel_intact ? "YES" : "NO"],
   ]);
   document.getElementById("lab-tree").innerHTML = res.evolution_tree_svg || "";
@@ -552,7 +572,7 @@ function applyRsiResult(res) {
   const rowsHtml = (res.rows || []).map(r => {
     const cls = r.status === "keep" ? "pass" : ((r.status === "vetoed" || r.status === "revert") ? "fail" : "watch");
     const xBadge = r.secondary_parent_id ? ` <span class="badge">x ${esc(r.secondary_parent_id)}</span>` : "";
-    return `<tr><td>${r.round_num}</td><td>${esc(r.strategy_id)}${xBadge}</td><td><span class="badge ${cls}">${esc(r.status).toUpperCase()}</span></td><td>${r.signals}</td><td>${(r.win_rate*100).toFixed(1)}%</td><td>${(r.dsr_probability*100).toFixed(1)}%</td><td>${r.null_passed ? "PASS" : "FAIL"}</td><td>${esc(r.description)}</td></tr>`;
+    return `<tr><td>${r.round_num}</td><td>${esc(r.strategy_id)}${xBadge}</td><td><span class="badge ${cls}">${esc(r.status).toUpperCase()}</span></td><td>${r.signals}</td><td>${r.signals ? (r.win_rate*100).toFixed(1) + "%" : "—"}</td><td>${r.signals ? (r.dsr_probability*100).toFixed(1) + "%" : "—"}</td><td>${r.null_passed ? "PASS" : "FAIL"}</td><td>${esc(r.description)}</td></tr>`;
   }).join("");
   document.getElementById("rsi-rounds-box").innerHTML = `<table><thead><tr><th>Rd</th><th>ID</th><th>Status</th><th>Signals</th><th>Win%</th><th>DSR</th><th>Null</th><th>Change</th></tr></thead><tbody>${rowsHtml}</tbody></table>`;
   document.getElementById("lab-diff").innerHTML = renderColoredDiff(res.yaml_diff, res.champion_yaml);
@@ -585,6 +605,7 @@ async function runRSI() {
       body: JSON.stringify({
         strategy_yaml: yaml,
         rounds,
+        holdout_pct: Number(document.getElementById("rsi-holdout").value),
         enable_l2,
         proposer_model,
         prosecutor_model,

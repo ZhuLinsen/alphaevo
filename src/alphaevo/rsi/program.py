@@ -22,6 +22,7 @@ class RSICharter(BaseModel):
     )
     max_rounds: int = Field(default=6, ge=1, le=50)
     max_candidates_per_round: int = Field(default=3, ge=1, le=10)
+    diversify_candidates: bool = True
     max_trials_budget: int = Field(default=50, ge=1)
     min_signals: int = Field(default=20, ge=1)
     max_drawdown: float = Field(default=0.30, gt=0.0, le=0.80)

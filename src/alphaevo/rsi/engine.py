@@ -20,7 +20,7 @@ from alphaevo.alpha_factory.factory import (
 from alphaevo.core.config import BacktestConfig
 from alphaevo.evaluator.metrics import Evaluator
 from alphaevo.models.enums import EvidenceLevel, RSILevel
-from alphaevo.models.execution import EvaluationReport, StrategyChange
+from alphaevo.models.execution import EvaluationReport, StrategyChange, TradeSignal
 from alphaevo.models.strategy import Strategy
 from alphaevo.reflection.critic import SelfCritic
 from alphaevo.reflection.experience import ExperienceRecord, ExperienceStore
@@ -28,7 +28,8 @@ from alphaevo.reflection.mutator import StrategyMutator
 from alphaevo.rsi.co_steer import BlindSpotMiner, ScarRegistry
 from alphaevo.rsi.council import HeterogeneousCouncil
 from alphaevo.rsi.crossover import SemanticCrossoverBreeder
-from alphaevo.rsi.diagnostics import analyze_entry_bottlenecks
+from alphaevo.rsi.diagnostics import StrategyBottleneckReport, analyze_entry_bottlenecks
+from alphaevo.rsi.diversity import TradeSequenceSummary, _TradeHistory
 from alphaevo.rsi.program import RSICharter
 from alphaevo.rsi.qd_archive import ArchiveSummary, MAPElitesArchive
 from alphaevo.strategy.dsl.serializer import StrategySerializer
@@ -85,6 +86,7 @@ class DeliberationRecord(BaseModel):
     dsr_probability: float | None = None
     null_passed: bool | None = None
     signals: int | None = None
+    same_trades_as: str | None = None
 
 
 class RSIRoundRow(BaseModel):
@@ -106,6 +108,15 @@ class RSIRoundRow(BaseModel):
     status: Literal["baseline", "keep", "stepping_stone", "revert", "vetoed"]
     description: str
     veto_reasons: list[str] = Field(default_factory=list)
+    same_trades_as: str | None = None
+
+
+class RSISearchReplay(BaseModel):
+    """Ephemeral inputs for rendering the exact search window after evaluation."""
+
+    market_data: dict[str, Any] = Field(exclude=True, repr=False)
+    signals: list[TradeSignal] = Field(exclude=True, repr=False)
+    seed_bottleneck: StrategyBottleneckReport
 
 
 class RSIRunResult(BaseModel):
@@ -128,6 +139,9 @@ class RSIRunResult(BaseModel):
     kernel_intact: bool
     rows: list[RSIRoundRow] = Field(default_factory=list)
     deliberations: list[DeliberationRecord] = Field(default_factory=list)
+    trade_sequences: TradeSequenceSummary | None = None
+    diversified_search: bool | None = None
+    search_replay: RSISearchReplay | None = Field(default=None, exclude=True, repr=False)
     veto_breakdown: dict[str, int] = Field(default_factory=dict)
     archive_summary: ArchiveSummary
     scars_created: int = 0
@@ -293,6 +307,7 @@ class StockRSIEngine:
         auto_enroll_shadow: bool = False,
         artifact_store: RunArtifactStore | None = None,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        capture_search_replay: bool = False,
     ) -> RSIRunResult:
         """Execute a bounded L1/L2 RSI evolution session and persist traceable outputs."""
 
@@ -308,15 +323,10 @@ class StockRSIEngine:
         vault: LockedHoldoutVault | None = None
         search_market = market_data
         if cfg.locked_holdout_pct > 0.0:
-            try:
-                vault, _split = split_market_data_with_holdout(
-                    market_data,
-                    holdout_pct=cfg.locked_holdout_pct,
-                )
-                search_market = vault.search_data
-            except ValueError:
-                vault = None
-                search_market = market_data
+            vault, _split = split_market_data_with_holdout(
+                market_data, holdout_pct=cfg.locked_holdout_pct
+            )
+            search_market = vault.search_data
 
         family_id = self._trial_ledger.resolve_trial_family_id(seed_strategy)
         sample_df = next(
@@ -386,6 +396,9 @@ class StockRSIEngine:
         _emit({"type": "baseline", "row": base_row.model_dump(mode="json")})
 
         deliberations: list[DeliberationRecord] = []
+        trade_history = _TradeHistory()
+        seed_bottleneck: StrategyBottleneckReport | None = None
+        trade_history.observe(seed_strategy.meta.id, base_outcome)
         veto_breakdown: dict[str, int] = {}
 
         def _bump_veto(reasons: list[str]) -> None:
@@ -426,6 +439,8 @@ class StockRSIEngine:
                 stagnant_l1_rounds=stagnant_l1,
             )
             bottleneck = analyze_entry_bottlenecks(parent_strategy, search_market)
+            if rnd == 1 and capture_search_replay:
+                seed_bottleneck = bottleneck.model_copy(deep=True)
             if bottleneck.diagnosis_summary:
                 steer.cluster.bottleneck_hint = bottleneck.diagnosis_summary
             if (
@@ -443,6 +458,11 @@ class StockRSIEngine:
                 mission_notes=cfg.mission_notes,
                 max_candidates=cfg.max_candidates_per_round,
                 exclude_sigs=parent_tried,
+                feedback=(
+                    trade_history.feedback(parent_strategy.meta.id, cfg.min_signals)
+                    if cfg.diversify_candidates
+                    else None
+                ),
                 blind_spot=steer.cluster,
                 bottleneck=bottleneck,
             )
@@ -704,6 +724,14 @@ class StockRSIEngine:
                 cand_rec.dsr_probability = cand_dsr
                 cand_rec.null_passed = bool(cand_eval.null_control_passed)
                 cand_rec.signals = int(cand_eval.overall.signal_count)
+                cand_rec.same_trades_as = trade_history.observe(
+                    cand_id,
+                    cand_outcome,
+                    parent_id=parent_strategy.meta.id,
+                    single_target=(
+                        changes[0].target if len(changes) == 1 and prebuilt_strat is None else None
+                    ),
+                )
                 cand_rec.veto_reasons = cand_reasons
                 deliberations.append(cand_rec)
                 round_approved_records.append(cand_rec)
@@ -911,6 +939,7 @@ class StockRSIEngine:
                 status=status,
                 description=desc,
                 veto_reasons=list(best_rec.veto_reasons),
+                same_trades_as=best_rec.same_trades_as,
             )
             rows.append(round_row)
             _emit(
@@ -967,6 +996,18 @@ class StockRSIEngine:
             kernel_intact=(kernel_before == kernel_after),
             rows=rows,
             deliberations=deliberations,
+            trade_sequences=trade_history.summary,
+            diversified_search=cfg.diversify_candidates,
+            search_replay=(
+                RSISearchReplay(
+                    market_data=search_market,
+                    signals=verified_champion_outcome.backtest_result.signals,
+                    seed_bottleneck=seed_bottleneck
+                    or analyze_entry_bottlenecks(seed_strategy, search_market),
+                )
+                if capture_search_replay
+                else None
+            ),
             veto_breakdown=veto_breakdown,
             archive_summary=archive.coverage_summary(),
             scars_created=scars_created,
@@ -1075,7 +1116,7 @@ class StockRSIEngine:
         """Render Karpathy autoresearch-compatible ``results.tsv`` ledger."""
         header = (
             "round\tstrategy_id\tlevel\tsignals\twin_rate\tavg_return\t"
-            "sharpe\tdsr_prob\tnull_p95\tnull_passed\tfitness\tstatus\tdescription"
+            "sharpe\tdsr_prob\tnull_p95\tnull_passed\tfitness\tstatus\tdescription\tsame_trades_as"
         )
         lines = [header]
         for r in result.rows:
@@ -1083,7 +1124,7 @@ class StockRSIEngine:
                 f"{r.round_num}\t{r.strategy_id}\t{r.level.value}\t{r.signals}\t"
                 f"{r.win_rate:.4f}\t{r.avg_return:.6f}\t{r.sharpe_ratio:.4f}\t"
                 f"{r.dsr_probability:.4f}\t{r.null_threshold:.6f}\t{r.null_passed}\t"
-                f"{r.fitness_score:.6f}\t{r.status}\t{r.description}"
+                f"{r.fitness_score:.6f}\t{r.status}\t{r.description}\t{r.same_trades_as or ''}"
             )
         return "\n".join(lines) + "\n"
 
@@ -1112,13 +1153,35 @@ class StockRSIEngine:
                 f"{'PASS' if r.null_passed else 'FAIL'} | {r.fitness_score:.1%} | "
                 f"**{r.status.upper()}** | {r.description} |"
             )
+        if result.trade_sequences is not None:
+            coverage = result.trade_sequences
+            lines += [
+                "",
+                "## Closed trades in this search",
+                "",
+                f"- Diversified proposals: {result.diversified_search}",
+                f"- Distinct nonempty sequences: {coverage.distinct_nonempty} | "
+                f"Repeated: {coverage.repeated_nonempty} | Empty: {coverage.empty} | "
+                f"Unavailable: {coverage.unavailable}",
+                "- Includes the seed and all evaluated candidates. Repeats still count as trials.",
+            ]
+            for rec in result.deliberations:
+                if rec.same_trades_as:
+                    lines.append(
+                        f"- `{rec.candidate_strategy_id}` matched `{rec.same_trades_as}` "
+                        f"({rec.signals} closed trades)."
+                    )
         if result.holdout_evaluation is not None:
             ho = result.holdout_evaluation.overall
             lines += [
                 "",
                 "## Locked Out-of-Sample Holdout",
                 "",
-                f"- Signals: {ho.signal_count} | Win Rate: {ho.win_rate:.1%} | Avg Return: {ho.avg_return:.2%} | Max DD: {ho.max_drawdown:.1%} | Sharpe: {ho.sharpe_ratio:.2f}",
+                (
+                    f"- Signals: {ho.signal_count} | Win Rate: {ho.win_rate:.1%} | Avg Return: {ho.avg_return:.2%} | Max DD: {ho.max_drawdown:.1%} | Sharpe: {ho.sharpe_ratio:.2f}"
+                    if ho.signal_count
+                    else "- Signals: 0 | No closed trades. Performance metrics unavailable."
+                ),
             ]
         if result.portfolio_verdict is not None:
             pv = result.portfolio_verdict

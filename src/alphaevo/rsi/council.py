@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+from collections.abc import Iterator
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -20,6 +21,7 @@ from alphaevo.reflection.critic import SelfCritic
 from alphaevo.research_committee import ResearchCommittee
 from alphaevo.rsi.co_steer import BlindSpotCluster, ExecutableScar
 from alphaevo.rsi.diagnostics import ConditionPassRate, StrategyBottleneckReport
+from alphaevo.rsi.diversity import ProposalFeedback
 from alphaevo.strategy.tunable import is_period_tunable_target, resolve_tunable_target
 
 logger = logging.getLogger(__name__)
@@ -106,6 +108,36 @@ class CouncilDeliberation(BaseModel):
 
     proposal: CouncilProposal
     audit: ProsecutorAudit
+
+
+def _lever(target: str) -> str:
+    """Group the threshold and lookback for one entry rule, not unrelated rules."""
+    if target.startswith("entry.") and "]" in target:
+        return target.split("]", 1)[0] + "]"
+    return target
+
+
+def _diversify(
+    proposals: list[CouncilProposal],
+    feedback: ProposalFeedback,
+    approved_levers: set[str],
+) -> Iterator[CouncilProposal]:
+    """Prefer independent hypotheses. Deferred edits still fill otherwise unused slots."""
+    inactive = {_lever(t) for t in feedback.unchanged_targets}
+    deferred: list[CouncilProposal] = []
+    unchanged: list[CouncilProposal] = []
+    for prop in proposals:
+        if not prop.changes:
+            continue
+        key = _lever(prop.changes[0].target)
+        if key in inactive:
+            unchanged.append(prop)
+        elif key in approved_levers:
+            deferred.append(prop)
+        else:
+            yield prop
+    yield from deferred
+    yield from unchanged
 
 
 def _format_diagnostic_context(
@@ -198,6 +230,7 @@ class HeterogeneousCouncil:
         exclude_sigs: set[tuple[tuple[str, str, str], ...]] | None = None,
         blind_spot: BlindSpotCluster | None = None,
         bottleneck: StrategyBottleneckReport | None = None,
+        feedback: ProposalFeedback | None = None,
     ) -> list[CouncilDeliberation]:
         """Generate candidate mutations and filter every bundle through the Prosecutor."""
         proposals: list[CouncilProposal] = []
@@ -240,21 +273,35 @@ class HeterogeneousCouncil:
                 proposals.append(llm_prop)
 
         # Deterministic failure-driven diagnostic proposals
-        proposals.extend(
-            self._build_heuristic_proposals(
-                strategy,
-                evaluation,
-                p_spec,
-                blind_spot=blind_spot,
-                bottleneck=bottleneck,
-            )
+        heuristics = self._build_heuristic_proposals(
+            strategy,
+            evaluation,
+            p_spec,
+            blind_spot=blind_spot,
+            bottleneck=bottleneck,
+            feedback=feedback,
         )
 
         # Deduplicate while preserving proposal priority and excluding already-tried signatures
         deliberations: list[CouncilDeliberation] = []
         seen: set[tuple[tuple[str, str, str], ...]] = set(exclude_sigs or set())
 
-        for prop in proposals:
+        approved_levers: set[str] = set()
+        approved_count = 0
+
+        # Preserve the priority of explicit L2 and model proposals. Only a successful
+        # audit can spend a slot or defer a related heuristic in this round.
+        def ordered() -> Iterator[CouncilProposal]:
+            yield from proposals
+            if feedback is None or (
+                evaluation.overall.signal_count >= feedback.min_signals
+                and not feedback.unchanged_targets
+            ):
+                yield from heuristics
+            else:
+                yield from _diversify(heuristics, feedback, approved_levers)
+
+        for prop in ordered():
             if not prop.changes:
                 continue
             sig = tuple(
@@ -273,7 +320,10 @@ class HeterogeneousCouncil:
                 mission_notes=mission_notes,
             )
             deliberations.append(CouncilDeliberation(proposal=prop, audit=audit))
-            if len([d for d in deliberations if d.audit.approved]) >= max_candidates:
+            if audit.approved:
+                approved_count += 1
+                approved_levers.update(_lever(c.target) for c in prop.changes)
+            if approved_count >= max_candidates:
                 break
 
         return deliberations
@@ -362,6 +412,7 @@ class HeterogeneousCouncil:
         *,
         blind_spot: BlindSpotCluster | None = None,
         bottleneck: StrategyBottleneckReport | None = None,
+        feedback: ProposalFeedback | None = None,
     ) -> list[CouncilProposal]:
         """Build failure-driven, bottleneck-aware mutation proposals (no API key needed)."""
         ov = evaluation.overall
@@ -441,7 +492,7 @@ class HeterogeneousCouncil:
         exit_tunable_props: list[CouncilProposal] = []
 
         # 1. Bottleneck-driven unlock proposals for sparse / zero-signal lockouts
-        is_sparse = ov.signal_count < 15 or (
+        is_sparse = ov.signal_count < (feedback.min_signals if feedback else 15) or (
             blind_spot is not None and blind_spot.cluster_id == "zero_signal_lockout"
         )
         if is_sparse:
@@ -455,6 +506,7 @@ class HeterogeneousCouncil:
                 ordered_conds = sorted(
                     bottleneck.conditions,
                     key=lambda c: (
+                        -c.sole_blocker_bars if feedback else 0,
                         0
                         if (
                             (strategy.entry.logic == "or" or guard_product_choke)
@@ -570,7 +622,8 @@ class HeterogeneousCouncil:
                             )
                         )
 
-            trigger_group_len = len(strategy.entry.triggers or strategy.entry.conditions)
+            triggers = strategy.entry.triggers or strategy.entry.conditions
+            trigger_group_len = len(triggers)
             logic_props: list[CouncilProposal] = []
             if strategy.entry.logic == "and" and trigger_group_len >= 2:
                 unlock_change = StrategyChange(
@@ -621,21 +674,65 @@ class HeterogeneousCouncil:
                     logic_props.append(
                         _make_prop(unlock_bundle, "Coordinated OR unlock + bottleneck calibration")
                     )
-                if guard_remove_candidates:
+                if guard_remove_candidates and feedback is None:
                     logic_props.append(
                         _make_prop(
                             [unlock_change, guard_remove_candidates[0]],
                             "Coordinated OR unlock + prune choking guard",
                         )
                     )
-                logic_props.append(_make_prop([unlock_change], "Unlock sparse signal flow"))
+                simple_unlock = _make_prop([unlock_change], "Unlock sparse signal flow")
+                if feedback is not None:
+                    # Isolate the logic change before coupling it with threshold edits.
+                    logic_props.insert(0, simple_unlock)
+                    if guard_remove_candidates:
+                        # A joint guard edit is a distinct intervention on AND filters.
+                        guard_edit = _make_prop(
+                            [guard_remove_candidates[0], unlock_change],
+                            "Test a choking guard alongside the OR unlock",
+                        )
+                        logic_props.insert(1, guard_edit)
+                else:
+                    logic_props.append(simple_unlock)
 
-            # When AND triggers bottleneck signal flow, prioritize structural OR unlock first.
-            if logic_props:
-                bottleneck_props.extend(logic_props)
-                bottleneck_props.extend(single_loosen_props)
-            else:
-                bottleneck_props.extend(single_loosen_props)
+            bottleneck_props.extend(logic_props)
+            if feedback is not None:
+                # A blind one-step move may leave every eligible bar unchanged.
+                # Test the smallest effective threshold first. When none exists,
+                # isolate an AND trigger by ablation, never an obligatory filter.
+                for condition in ordered_conds:
+                    probe = condition.relaxation
+                    if probe is not None:
+                        why = (
+                            f"Admit {probe.additional_bars} additional bars with one threshold edit"
+                        )
+                        edit = StrategyChange(
+                            change_type=ChangeType.LOOSEN_FILTER,
+                            target=probe.target,
+                            from_value=condition.value,
+                            to_value=probe.to_value,
+                            reason=why,
+                        )
+                    elif (
+                        strategy.entry.logic == "and"
+                        and trigger_group_len > 1
+                        and ov.signal_count == 0
+                        and condition.group in {"conditions", "triggers"}
+                        and condition.sole_blocker_bars > 0
+                        and sum(t.indicator == condition.indicator for t in triggers) == 1
+                    ):
+                        why = f"Isolate a trigger blocking {condition.sole_blocker_bars} bars alone"
+                        edit = StrategyChange(
+                            change_type=ChangeType.REMOVE_CONDITION,
+                            target=f"entry.{condition.group}[indicator={condition.indicator}]",
+                            from_value=condition.value,
+                            to_value=None,
+                            reason=why,
+                        )
+                    else:
+                        continue
+                    bottleneck_props.append(_make_prop([edit], why))
+            bottleneck_props.extend(single_loosen_props)
 
         # 2. Exit & risk calibration across pct/atr stop-loss and rr/trailing take-profit
         exit_levers: list[StrategyChange] = []
@@ -756,7 +853,32 @@ class HeterogeneousCouncil:
         # 4. Failure-driven prioritization across groups
         cluster_id = blind_spot.cluster_id if blind_spot is not None else "healthy_refinement"
         out: list[CouncilProposal] = []
-        if is_sparse or cluster_id == "zero_signal_lockout":
+        if (
+            feedback is not None
+            and bottleneck is not None
+            and 0 < ov.signal_count < feedback.min_signals <= bottleneck.combined_pass_bars
+        ):
+            # Passing bars are not trades. When entries are already plentiful, test
+            # whether shorter exposure frees capacity alongside the next entry edit.
+            risk = _interleave(exit_props, exit_tunable_props)
+            risk.sort(
+                key=lambda p: (
+                    not (
+                        len(p.changes) == 1
+                        and p.changes[0].target == "exit.max_holding_days"
+                        and p.changes[0].to_value < curr_hold
+                    )
+                )
+            )
+            if risk:
+                risk[0].rationale = (
+                    f"{bottleneck.combined_pass_bars} eligible bars but only "
+                    f"{ov.signal_count} closed trades. Test exit constraints independently."
+                )
+            out.extend(
+                _interleave(risk, [*bottleneck_props, *_interleave(entry_props, period_props)])
+            )
+        elif is_sparse or cluster_id == "zero_signal_lockout":
             out.extend(bottleneck_props)
             out.extend(_interleave(entry_props, period_props))
             out.extend(_interleave(exit_props, exit_tunable_props))

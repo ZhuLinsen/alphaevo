@@ -6,6 +6,7 @@ allowed_levels:
   - L1
   - L2
 max_rounds: 6
+diversify_candidates: true
 max_trials_budget: 45
 min_signals: 20
 max_drawdown: 0.30
