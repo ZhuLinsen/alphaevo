@@ -206,6 +206,26 @@ alphaevo rsi run rsi_reversion_v1 --program examples/rsi_stock_program.md --outp
 
 如果要跑内置 A 股策略，安装 `pip install -e ".[llm,data-full]"` 后运行 `alphaevo run trend_pullback_rebound_v1 --adapter akshare`。
 
+### 通过 LiteLLM 使用 Amazon Bedrock
+
+在仓库根目录安装可选依赖。请使用有模型访问权限的 AWS 配置文件，或在终端中导出
+`AWS_BEARER_TOKEN_BEDROCK`。最后一条命令使用内置行情快照，**每轮可能发出数十次计费请求**。
+
+```bash
+pip install -e ".[bedrock]"
+export AWS_REGION=us-east-1
+export AWS_PROFILE=my-profile  # 使用 Bedrock API Key 时可省略
+export ALPHAEVO_LLM_MODEL=bedrock/converse/us.amazon.nova-lite-v1:0
+export ALPHAEVO_RSI_PROPOSER_MODEL="$ALPHAEVO_LLM_MODEL"
+export ALPHAEVO_RSI_PROSECUTOR_MODEL=bedrock_mantle/openai.gpt-oss-20b
+alphaevo rsi run rsi_reversion_v1 --method llm --rounds 1 --levels L1 --no-save-store
+```
+
+- [Runtime Converse](https://docs.litellm.ai/docs/providers/bedrock) 保留完整的模型或推理配置 ID。[Mantle Chat Completions](https://docs.litellm.ai/docs/providers/bedrock_mantle) 使用该端点的模型 ID。提案和审查应选择不同模型家族。Bedrock 审查失败或未返回布尔值 `veto` 时，提案无法通过。
+- LiteLLM 优先使用 `BEDROCK_MANTLE_API_KEY`（仅 Mantle），其次是 `AWS_BEARER_TOKEN_BEDROCK`，最后使用 AWS 凭证链进行 SigV4 签名。使用配置文件时请先取消上述密钥。SSO 用户需先执行 `aws sso login --profile my-profile`。请在进程环境中设置 AWS 变量，AlphaEvo 只从项目 `.env` 读取自身配置。
+- 原生 Bedrock 路由不使用通用 API Key、Studio 会话密钥或 `ALPHAEVO_LLM_BASE_URL`。其他提供商（如 `openai/...` 网关）仍可使用这些设置。反思模型可通过 `ALPHAEVO_LLM_REFLECT_MODEL` 单独设置。Arena 使用提案模型进行议会提案和 L2 因子挖掘，未指定提案模型时可直接使用配置的 Bedrock 主模型。
+- Web Studio 仅允许与服务器上对应 RSI 角色配置完全一致的 Bedrock 模型使用主机 AWS 凭证。只对可信用户开放此功能。AlphaEvo 使用非流式文本或 JSON。
+
 ## 🏗️ 系统架构
 
 ```

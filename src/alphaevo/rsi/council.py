@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from alphaevo.core.llm import LLMClient, is_bedrock_model
 from alphaevo.models.enums import ChangeType
 from alphaevo.models.execution import (
     EvaluationReport,
@@ -36,6 +37,9 @@ _FAMILY_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("moonshot", ("kimi", "moonshot")),
     ("zhipu", ("glm", "zhipu")),
     ("minimax", ("minimax",)),
+    ("amazon", ("amazon.nova",)),
+    ("meta", ("meta.llama", "meta-llama", "/llama")),
+    ("mistral", ("mistral", "mixtral")),
 )
 
 
@@ -914,17 +918,12 @@ class HeterogeneousCouncil:
         """Ask bottleneck-aware LiteLLM Proposer for structured changes; fallback cleanly."""
         try:
             from alphaevo.backtest.indicators import IndicatorRegistry
-            from alphaevo.core.config import ConfigManager
-            from alphaevo.core.llm import LLMClient
             from alphaevo.reflection.analyzer import ReflectionAnalyzer
             from alphaevo.strategy.dsl.serializer import StrategySerializer
 
-            cfg = ConfigManager().load()
-            cfg.llm.model = p_spec.model
-            api_key = self._api_key or ConfigManager().get_llm_api_key()
-            if not api_key:
+            llm = LLMClient.for_optional_model(p_spec.model, self._api_key)
+            if llm is None:
                 return None
-            llm = LLMClient(cfg.llm, api_key=api_key)
 
             diag_ctx = _format_diagnostic_context(
                 strategy,
@@ -1121,15 +1120,9 @@ class HeterogeneousCouncil:
     ) -> list[str]:
         """Optionally invoke LiteLLM prosecutor; falls back cleanly when unconfigured."""
         try:
-            from alphaevo.core.config import ConfigManager
-            from alphaevo.core.llm import LLMClient
-
-            cfg = ConfigManager().load()
-            cfg.llm.model = q_spec.model
-            api_key = self._api_key or ConfigManager().get_llm_api_key()
-            if not api_key:
+            llm = LLMClient.for_optional_model(q_spec.model, self._api_key)
+            if llm is None:
                 return []
-            llm = LLMClient(cfg.llm, api_key=api_key)
             change_desc = "; ".join(
                 f"{c.change_type.value}:{c.target}->{c.to_value}" for c in changes
             )
@@ -1146,9 +1139,13 @@ class HeterogeneousCouncil:
                 model=q_spec.model,
                 timeout=q_spec.timeout_seconds,
             )
+            if is_bedrock_model(q_spec.model) and not isinstance(parsed.get("veto"), bool):
+                return ["Bedrock prosecutor returned no boolean veto"]
             if parsed.get("veto") is True:
                 return [str(parsed.get("reason", "Vetoed by LiteLLM Prosecutor"))]
         except Exception as exc:
+            if is_bedrock_model(q_spec.model):
+                return [f"Bedrock prosecutor unavailable ({type(exc).__name__})"]
             logger.debug("LiteLLM prosecutor fallback to deterministic critic: %s", exc)
         return []
 

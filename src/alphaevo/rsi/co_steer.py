@@ -446,15 +446,12 @@ class BlindSpotMiner:
                 return None
             try:
                 from alphaevo.alpha_factory.synthesizer import FactorSynthesizer
-                from alphaevo.core.config import ConfigManager
                 from alphaevo.core.llm import LLMClient
 
-                cfg = ConfigManager().load()
-                cfg.llm.model = self._llm_model
-                eff_key = self._api_key or ConfigManager().get_llm_api_key()
-                if not eff_key:
+                llm = LLMClient.for_optional_model(self._llm_model, self._api_key)
+                if llm is None:
                     return None
-                synth = FactorSynthesizer(LLMClient(cfg.llm, api_key=eff_key))
+                synth = FactorSynthesizer(llm)
             except Exception:
                 return None
 

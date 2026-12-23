@@ -151,12 +151,13 @@ def arena_run(
 
     from alphaevo.cli.commands.rsi import _build_council
     from alphaevo.core.config import ConfigManager
+    from alphaevo.core.llm import is_bedrock_model
 
     cfg_mgr = ConfigManager()
     env_api_key = cfg_mgr.get_llm_api_key()
     eff_proposer = proposer_model or config.rsi.proposer_model
     eff_prosecutor = prosecutor_model or config.rsi.prosecutor_model
-    if not eff_proposer and env_api_key and config.llm.model:
+    if not eff_proposer and (env_api_key or is_bedrock_model(config.llm.model)):
         eff_proposer = config.llm.model
     eff_method = "llm" if (eff_proposer or eff_prosecutor) else "heuristic"
     council = _build_council(
@@ -166,7 +167,9 @@ def arena_run(
     )
     l2_llm = (
         eff_proposer
-        if eff_proposer and not eff_proposer.lower().startswith("heuristic") and env_api_key
+        if eff_proposer
+        and not eff_proposer.lower().startswith("heuristic")
+        and (env_api_key or is_bedrock_model(eff_proposer))
         else None
     )
 

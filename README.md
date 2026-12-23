@@ -208,6 +208,27 @@ alphaevo rsi run rsi_reversion_v1 --program examples/rsi_stock_program.md --outp
 
 For built-in A-share workflows, install `pip install -e ".[llm,data-full]"` and run `alphaevo run trend_pullback_rebound_v1 --adapter akshare`.
 
+### Amazon Bedrock via LiteLLM
+
+From the repo root, use a profile with model access or export a Bedrock API key
+as `AWS_BEARER_TOKEN_BEDROCK` in your shell. The last command uses the bundled
+snapshot and can make **dozens of billable requests per round**.
+
+```bash
+pip install -e ".[bedrock]"
+export AWS_REGION=us-east-1
+export AWS_PROFILE=my-profile  # omit when using a Bedrock API key
+export ALPHAEVO_LLM_MODEL=bedrock/converse/us.amazon.nova-lite-v1:0
+export ALPHAEVO_RSI_PROPOSER_MODEL="$ALPHAEVO_LLM_MODEL"
+export ALPHAEVO_RSI_PROSECUTOR_MODEL=bedrock_mantle/openai.gpt-oss-20b
+alphaevo rsi run rsi_reversion_v1 --method llm --rounds 1 --levels L1 --no-save-store
+```
+
+- [Runtime Converse](https://docs.litellm.ai/docs/providers/bedrock) uses the full model or inference profile ID. [Mantle Chat Completions](https://docs.litellm.ai/docs/providers/bedrock_mantle) uses its own model ID. Choose two different model families for the council. An unavailable Bedrock prosecutor or a missing boolean veto blocks approval.
+- For these native routes, LiteLLM uses `BEDROCK_MANTLE_API_KEY` (Mantle only), then `AWS_BEARER_TOKEN_BEDROCK`, then the AWS credential chain for SigV4. Unset bearer keys to use a profile. For SSO, sign in first with `aws sso login --profile my-profile`. Export AWS settings in the process environment. AlphaEvo's project `.env` reader only loads its own settings.
+- Generic API keys, including the Studio session key, and `ALPHAEVO_LLM_BASE_URL` stay with other providers such as `openai/...` gateways. Set `ALPHAEVO_LLM_REFLECT_MODEL` independently for reflection. Arena uses the proposer (defaulting to a configured Bedrock LLM) for council and L2 factor discovery.
+- Web Studio can use the host's AWS credentials only for the exact Bedrock model configured on the server for each RSI role above. Enable this only for trusted users. AlphaEvo requests non-streaming text or JSON.
+
 ## 🏗️ Architecture
 
 ```
