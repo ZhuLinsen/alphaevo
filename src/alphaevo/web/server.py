@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from alphaevo import __version__
 from alphaevo.core.config import AppConfig
+from alphaevo.core.llm import is_bedrock_model
 from alphaevo.leaderboard.service import LeaderboardService
 from alphaevo.provenance.store import RunArtifactStore
 from alphaevo.web.contracts import build_strategy_card, default_web_manifest
@@ -233,8 +234,8 @@ class AlphaEvoWebService:
             "trade_replays": replay_items,
         }
 
-    @staticmethod
     def _build_council(
+        self,
         proposer_model: str | None,
         prosecutor_model: str | None,
         api_key: str | None,
@@ -248,6 +249,13 @@ class AlphaEvoWebService:
 
         p_raw = (proposer_model or "").strip()
         q_raw = (prosecutor_model or "").strip()
+        # A browser request alone must not authorize use of the server's AWS identity.
+        for role, model, allowed in (
+            ("proposer", p_raw, self.config.rsi.proposer_model),
+            ("prosecutor", q_raw, self.config.rsi.prosecutor_model),
+        ):
+            if is_bedrock_model(model) and model != allowed:
+                raise ValueError(f"Bedrock {role} must match the server's rsi.{role}_model")
         if (not p_raw or p_raw == "heuristic") and (not q_raw or q_raw == "heuristic"):
             return None
 

@@ -50,6 +50,7 @@ dependencies = [
 
 [project.optional-dependencies]
 llm = ["litellm>=1.40"]
+bedrock = ["litellm>=1.115.0", "boto3>=1.28.57"]
 data-yfinance = ["yfinance>=0.2.0"]
 data-akshare = ["akshare>=1.12.0"]
 data-full = [

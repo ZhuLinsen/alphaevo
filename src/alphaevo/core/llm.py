@@ -16,6 +16,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def is_bedrock_model(model: str) -> bool:
+    """Only native LiteLLM routes use AWS auth. Gateway IDs keep their prefix."""
+    return model.startswith(("bedrock/", "bedrock_mantle/"))
+
+
 class LLMNotAvailableError(RuntimeError):
     """Raised when litellm is not installed."""
 
@@ -47,12 +52,29 @@ class LLMClient:
         from alphaevo.core.config import ConfigManager
 
         api_key = ConfigManager().get_llm_api_key()
-        if not api_key:
+        if not api_key and not is_bedrock_model(config.llm.reflect_model or config.llm.model):
             logger.warning(
                 "No LLM API key configured. Set ALPHAEVO_API_KEY env var. "
                 "LLM-based reflection will fall back to heuristics."
             )
         return cls(config.llm, api_key=api_key)
+
+    @classmethod
+    def for_optional_model(cls, model: str, api_key: str | None) -> LLMClient | None:
+        """Keep optional RSI calls offline unless a key or AWS route is selected."""
+        from alphaevo.core.config import ConfigManager
+
+        manager = ConfigManager()
+        bedrock = is_bedrock_model(model)
+        key = None if bedrock else api_key or manager.get_llm_api_key()
+        if not bedrock and not key:
+            return None
+        config = manager.load().llm
+        config.model = model
+        # A council fallback must not switch into or out of an authorized AWS model.
+        if bedrock or is_bedrock_model(config.reflect_model or ""):
+            config.reflect_model = model
+        return cls(config, api_key=key)
 
     def _ensure_litellm(self) -> Any:
         """Lazy import litellm."""
@@ -109,10 +131,13 @@ class LLMClient:
             "timeout": timeout if timeout is not None else self.timeout,
             "num_retries": max_retries if max_retries is not None else self.max_retries,
         }
-        if self.base_url:
-            kwargs["api_base"] = self.base_url
-        if self.api_key:
-            kwargs["api_key"] = self.api_key
+        # Resolve per call: generation and reflection can use different providers.
+        # LiteLLM owns AWS endpoints, Bedrock bearer tokens and SigV4 signing.
+        if not is_bedrock_model(use_model):
+            if self.base_url:
+                kwargs["api_base"] = self.base_url
+            if self.api_key:
+                kwargs["api_key"] = self.api_key
 
         logger.debug("LLM call: model=%s, messages=%d", use_model, len(messages))
         response = litellm.completion(**kwargs)
